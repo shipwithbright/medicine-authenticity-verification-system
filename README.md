@@ -147,8 +147,8 @@ cp .env.example .env
 
 ## Roadmap
 
-- [ ] Problem analysis and threat model for packaging reuse
-- [ ] System architecture diagrams
+- [x] Problem analysis and threat model for packaging reuse
+- [x] System architecture diagrams
 - [ ] Serial-number issuance and lifecycle API
 - [ ] Pharmacist interface: scan → verify → decommission
 - [ ] Customer interface: scan / SMS / USSD status check
