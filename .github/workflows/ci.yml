@@ -1,0 +1,130 @@
+# MAVS WORKFLKOW
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same branch/PR
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "20"
+  # Assumes the backend lives in ./backend. Change if your layout differs.
+  BACKEND_DIR: backend
+
+jobs:
+  lint-and-test:
+    name: Lint, test & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: ${{ env.BACKEND_DIR }}
+
+    # Service containers mirror the stack: PostgreSQL + Redis
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mavs
+          POSTGRES_PASSWORD: mavs_test_password
+          POSTGRES_DB: mavs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mavs -d mavs_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://mavs:mavs_test_password@localhost:5432/mavs_test
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-only-secret-not-for-production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ${{ env.BACKEND_DIR }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Type check / build
+        run: npm run build --if-present
+
+      - name: Run database migrations
+        run: npm run migrate --if-present
+
+      - name: Unit & integration tests
+        run: npm test --if-present -- --ci
+
+  docker-build:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Verifies the image builds; does not push anywhere
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ env.BACKEND_DIR }}
+          push: false
+          tags: mavs-backend:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  security:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: npm audit (production deps)
+        working-directory: ${{ env.BACKEND_DIR }}
+        run: npm audit --omit=dev --audit-level=high
